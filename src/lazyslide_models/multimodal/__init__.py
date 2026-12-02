@@ -1,6 +1,7 @@
 from .biomedclip import BiomedCLIP
 from .conceptclip import ConceptCLIP
 from .conch import CONCH, CONCHMadeleine
+from .conch_z import CONCHZ
 from .keep import KEEP
 from .medsiglip import MedSigLip
 from .musk import MUSK
@@ -13,6 +14,7 @@ from .titan import Titan
 
 __all__ = [
     "CONCH",
+    "CONCHZ",
     "KEEP",
     "MUSK",
     "PLIP",

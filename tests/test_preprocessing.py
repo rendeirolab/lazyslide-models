@@ -70,6 +70,7 @@ UPSTREAM = {
     "chief": _pil(224, 224, IMAGENET),
     "conch": _pil(448, 448, OPENAI_CLIP, BICUBIC),  # conch image_transform
     "conch-madeleine": _pil(224, 224, OPENAI_CLIP, BICUBIC),  # force_image_size
+    "conch-z": _pil(448, 448, IMAGENET),  # vision_tower.py build_eval_transform(448)
     "omiclip": _pil(224, 224, OPENAI_CLIP, BICUBIC),  # open_clip coca_ViT-L-14
     "biomedclip": _pil(224, 224, OPENAI_CLIP, BICUBIC),  # open_clip hub cfg
     "musk": _pil(384, 384, HALF, BICUBIC),  # IMAGENET_INCEPTION_MEAN/STD
@@ -81,6 +82,14 @@ UPSTREAM = {
     "titan": _pil(448, 448, IMAGENET),  # conch_v1_5.py Resize(BILINEAR)
     "mascaret": _pil(224, 224, HALF),  # README T.Resize(224), config stats
     "phaet": _pil(224, 224, IMAGENET),
+    # preprocessor_config.json: direct bicubic resize to 224x224, no crop
+    "mettle-1.5": T.Compose(
+        [
+            T.Resize((224, 224), interpolation=BICUBIC),
+            T.ToTensor(),
+            T.Normalize((0.707223, 0.578729, 0.703617), (0.211883, 0.230117, 0.177517)),
+        ]
+    ),
     # ROSIE evaluate.py resizes the tensor after ToTensor
     "rosie": T.Compose(
         [T.ToTensor(), T.Resize(224, antialias=True), T.Normalize(*IMAGENET)]

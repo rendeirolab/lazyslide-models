@@ -17,12 +17,17 @@ from lazyslide_models import (
     DecisionModelProtocol,
     DecisionResult,
     ModelTask,
+    Question,
     QuestionPrimitive,
     Score,
     YesNo,
     list_models,
 )
-from lazyslide_models.decision.pathjev import PathJevP, _to_pil_images
+from lazyslide_models.decision.pathjev import (
+    PathJevP,
+    _load_pathjev_infer_module,
+    _to_pil_images,
+)
 
 # ── Question primitives ──────────────────────────────────────────────────────
 
@@ -39,6 +44,9 @@ def test_question_primitives_are_frozen_and_hashable():
 
     with pytest.raises(AttributeError):
         c.prompt = "mutated"  # type: ignore[misc]
+
+    with pytest.raises(TypeError, match="cannot be instantiated directly"):
+        Question("bare question")
 
 
 def test_choice_normalization_and_validation():
@@ -95,6 +103,15 @@ def test_score_normalization_and_validation():
     with pytest.raises(TypeError, match="numeric"):
         Score("Grade?", {True: "yes", False: "no"})  # type: ignore[dict-item]
 
+    # NumPy numeric scalars are accepted; non-finite values are rejected
+    s_np = Score("Grade?", list(np.arange(3, dtype=np.int64)))
+    assert s_np.scale_values == (0.0, 1.0, 2.0)
+
+    with pytest.raises(ValueError, match="finite"):
+        Score("Grade?", [float("nan"), 1.0])
+    with pytest.raises(ValueError, match="finite"):
+        Score("Grade?", {float("inf"): "high", 0.0: "low"})
+
 
 # ── DecisionResult ───────────────────────────────────────────────────────────
 
@@ -130,13 +147,70 @@ def test_decision_result_constructors_and_concat():
     assert np.allclose(sc.confidence, [0.5])
 
 
+def test_decision_result_logits_tensors_extras_and_errors():
+    # 1-D bfloat16 tensors for probs and logits are promoted cleanly
+    p = torch.tensor([0.2, 0.8], dtype=torch.bfloat16)
+    lg = torch.tensor([-1.0, 1.0], dtype=torch.bfloat16)
+    r1 = DecisionResult.from_choice_probs(
+        p, ["a", "b"], logits=lg, extras={"idx": np.array([0]), "tag": "b1"}
+    )
+    r2 = DecisionResult.from_choice_probs(
+        [[0.7, 0.3]],
+        ["a", "b"],
+        logits=[[0.5, -0.5]],
+        extras={"idx": np.array([1]), "tag": "b2"},
+    )
+    assert r1.probs.shape == (1, 2)
+    assert r1.logits is not None and r1.logits.shape == (1, 2)
+    merged = DecisionResult.concat([r1, r2])
+    assert merged.logits is not None and merged.logits.shape == (2, 2)
+    assert list(merged.extras["idx"]) == [0, 1]
+    assert merged.extras["tag"] == ["b1", "b2"]
+
+    # Mismatched logits shape raises ValueError
+    with pytest.raises(ValueError, match="logits"):
+        DecisionResult.from_choice_probs([[0.2, 0.8]], ["a", "b"], logits=[[1.0]])
+
+    # Empty options raises ValueError
+    with pytest.raises(ValueError, match="empty"):
+        DecisionResult.from_choice_probs([], [])
+
+    # Inconsistent optional fields in concat raises ValueError
+    r_no_logits = DecisionResult.from_choice_probs([[0.7, 0.3]], ["a", "b"])
+    with pytest.raises(ValueError, match="inconsistent 'logits'"):
+        DecisionResult.concat([r1, r_no_logits])
+
+
+def test_unpack_choice_probs_yes_no_order_and_1d():
+    q = YesNo("Necrosis?")
+
+    # 1-D single-item vector [0.8, 0.2] must unpack as batch size 1, NOT 2
+    r_1d = DecisionModel.unpack_choice_probs(q, [0.8, 0.2], ("yes", "no"))
+    assert r_1d.probs.shape == (1, 2)
+    assert list(r_1d.values) == [True]
+    assert np.allclose(r_1d.probs, [[0.8, 0.2]])
+
+    # Reversed ("no", "yes") option order must reorder both probs and logits
+    r_rev = DecisionModel.unpack_choice_probs(
+        q,
+        [[0.2, 0.8], [0.9, 0.1]],
+        ("no", "yes"),
+        logits=[[-1.0, 2.0], [3.0, -2.0]],
+    )
+    assert r_rev.options == ("yes", "no")
+    assert list(r_rev.values) == [True, False]
+    assert np.allclose(r_rev.probs, [[0.8, 0.2], [0.1, 0.9]])
+    assert r_rev.logits is not None
+    assert np.allclose(r_rev.logits, [[2.0, -1.0], [-2.0, 3.0]])
+
+    with pytest.raises(ValueError, match="yes.*no"):
+        DecisionModel.unpack_choice_probs(q, [[0.5, 0.5]], ("a", "b"))
+
+
 # ── DecisionModel base & protocol ────────────────────────────────────────────
 
 
 class _DummyDecisionModel(DecisionModel):
-    def __init__(self):
-        self.model = None  # simulates a remote/API model without nn.Module
-
     def decide(self, inputs, questions, **kwargs):
         named = self.validate_questions(questions)
         n = len(inputs)
@@ -213,6 +287,50 @@ def test_to_pil_images_normalizes_all_input_types():
     assert len(_to_pil_images(torch.zeros((2, 3, 32, 32), dtype=torch.float32))) == 2
     assert len(_to_pil_images(torch.zeros((2, 32, 32, 3), dtype=torch.uint8))) == 2
 
+    # bfloat16 tensor and bicubic float overshoot [-0.02, 1.02]
+    bf16 = torch.full((3, 16, 16), 0.5, dtype=torch.bfloat16)
+    bf16_pil = _to_pil_images(bf16)
+    assert len(bf16_pil) == 1
+    assert 120 <= np.asarray(bf16_pil[0]).mean() <= 135
+
+    overshoot = np.full((16, 16, 3), 0.8, dtype=np.float32)
+    overshoot[0, 0, 0] = -0.02
+    overshoot[0, 0, 1] = 1.02
+    overshoot_pil = _to_pil_images(overshoot)
+    assert np.asarray(overshoot_pil[0]).mean() > 180
+
+    # Sequence of 4-D batches flattens without truncating
+    nested = [
+        torch.zeros((2, 3, 16, 16), dtype=torch.uint8),
+        torch.zeros((3, 3, 16, 16), dtype=torch.uint8),
+    ]
+    assert len(_to_pil_images(nested)) == 5
+
+    # Empty 4-D batches raise ValueError
+    with pytest.raises(ValueError, match="empty"):
+        _to_pil_images(torch.empty((0, 3, 16, 16), dtype=torch.uint8))
+    with pytest.raises(ValueError, match="empty"):
+        _to_pil_images(np.empty((0, 16, 16, 3), dtype=np.uint8))
+
+    # PathJevP.get_transform() output feeds cleanly into _to_pil_images()
+    wrapper = PathJevP.__new__(PathJevP)
+    transformed = wrapper.get_transform()(pil)
+    pils = _to_pil_images(transformed)
+    assert len(pils) == 1 and pils[0].size == (896, 896)
+
+
+def test_load_pathjev_infer_module_errors_and_cleanup(tmp_path):
+    import sys
+
+    with pytest.raises(FileNotFoundError, match="pathjev_infer"):
+        _load_pathjev_infer_module(tmp_path)
+
+    broken = tmp_path / "pathjev_infer.py"
+    broken.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="boom"):
+        _load_pathjev_infer_module(tmp_path)
+    assert "_lazyslide_pathjev_infer" not in sys.modules
+
 
 def test_pathjev_decide_mocked_and_four_bit_to():
     captured_calls = []
@@ -239,11 +357,18 @@ def test_pathjev_decide_mocked_and_four_bit_to():
     wrapper._device = "cuda:0"
     wrapper.model = torch.nn.Linear(2, 2).eval()
 
-    # 4-bit `.to("cpu")` eviction and same-type `.to("cuda")` must not raise
-    assert wrapper.to("cpu") is wrapper
+    # 4-bit same-device `.to("cuda")` / `.to("cuda:0")` is a silent no-op;
+    # `.to("cpu")` warns and remains safe for eviction; mismatched GPU raises.
     assert wrapper.to("cuda") is wrapper
+    assert wrapper.to("cuda:0") is wrapper
+    with pytest.warns(UserWarning, match="4-bit quantized PathJevP"):
+        assert wrapper.to("cpu") is wrapper
+    with pytest.raises(RuntimeError, match="Cannot move 4-bit"):
+        wrapper.to("cuda:1")
 
     batch = torch.randint(0, 255, (2, 3, 64, 64), dtype=torch.uint8)
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        wrapper.decide(batch, YesNo("Necrosis?"), add_other=True)
     results = wrapper.decide(
         batch,
         {

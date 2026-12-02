@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import numbers
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -65,6 +67,10 @@ class Question:
     primitive: ClassVar[QuestionPrimitive]
 
     def __post_init__(self) -> None:
+        if type(self) is Question:
+            raise TypeError(
+                "Question cannot be instantiated directly; use Choice, YesNo, or Score."
+            )
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise ValueError("Question prompt must be a non-empty string.")
         if self.name is not None and (
@@ -101,6 +107,17 @@ class Choice(Question):
     options: tuple[tuple[str, str], ...]
     allow_other: bool = False
     primitive: ClassVar[QuestionPrimitive] = QuestionPrimitive.choice
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            prompt: str,
+            options: Sequence[str | tuple[str, str]] | Mapping[str, str],
+            allow_other: bool = False,
+            *,
+            name: str | None = None,
+        ) -> None: ...
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -200,39 +217,59 @@ class Score(Question):
     scale: tuple[tuple[float, str], ...]
     primitive: ClassVar[QuestionPrimitive] = QuestionPrimitive.score
 
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            prompt: str,
+            scale: Sequence[int | float | tuple[int | float, str]]
+            | Mapping[int | float, str],
+            *,
+            name: str | None = None,
+        ) -> None: ...
+
     def __post_init__(self) -> None:
         super().__post_init__()
         raw = self.scale
         pairs: list[tuple[float, str]] = []
         if isinstance(raw, Mapping):
             for k, v in raw.items():
-                if isinstance(k, bool) or not isinstance(k, (int, float)):
+                if isinstance(k, bool) or not isinstance(k, numbers.Real):
                     raise TypeError(
                         f"Score scale key must be numeric, got {type(k).__name__}"
                     )
+                kf = float(k)
+                if not math.isfinite(kf):
+                    raise ValueError(f"Score scale value must be finite, got {k!r}")
                 if not isinstance(v, str) or not v.strip():
                     raise ValueError(
                         f"Score scale description for {k!r} must be a non-empty str"
                     )
-                pairs.append((float(k), v))
+                pairs.append((kf, v))
         elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
             for item in raw:
                 if (
                     isinstance(item, tuple)
                     and len(item) == 2
                     and not isinstance(item[0], bool)
-                    and isinstance(item[0], (int, float))
+                    and isinstance(item[0], numbers.Real)
                     and isinstance(item[1], str)
                 ):
                     k, v = float(item[0]), item[1]
-                elif not isinstance(item, bool) and isinstance(item, (int, float)):
+                elif not isinstance(item, bool) and isinstance(item, numbers.Real):
                     k = float(item)
-                    v = str(int(k) if k.is_integer() else k)
+                    v = (
+                        str(int(k) if k.is_integer() else k)
+                        if math.isfinite(k)
+                        else str(k)
+                    )
                 else:
                     raise TypeError(
                         "Score scale must be numeric levels, (value, description) pairs, "
                         f"or a mapping, got {type(item).__name__}"
                     )
+                if not math.isfinite(k):
+                    raise ValueError(f"Score scale value must be finite, got {item!r}")
                 if not v.strip():
                     raise ValueError("Score scale descriptions must be non-empty.")
                 pairs.append((k, v))
@@ -278,6 +315,13 @@ class Score(Question):
         return data
 
 
+def _to_float32_numpy(x: Any) -> np.ndarray:
+    """Convert array-like or torch.Tensor (including GPU/bfloat16) to float32 ndarray."""
+    if isinstance(x, torch.Tensor):
+        return x.detach().to(device="cpu", dtype=torch.float32).numpy()
+    return np.asarray(x, dtype=np.float32)
+
+
 @dataclass(frozen=True)
 class DecisionResult:
     """Batched decision output for one question across ``B`` inputs.
@@ -320,10 +364,12 @@ class DecisionResult:
         extras: dict[str, Any] | None = None,
     ) -> DecisionResult:
         """Construct a ``DecisionResult`` from ``[B, K]`` categorical probabilities."""
-        probs_arr = np.asarray(probs, dtype=np.float32)
+        opts = tuple(options)
+        if not opts:
+            raise ValueError("Choice options must not be empty.")
+        probs_arr = _to_float32_numpy(probs)
         if probs_arr.ndim == 1:
             probs_arr = probs_arr[None, :]
-        opts = tuple(options)
         if probs_arr.ndim != 2 or probs_arr.shape[1] != len(opts):
             raise ValueError(
                 f"Expected probs shape [B, {len(opts)}], got {tuple(probs_arr.shape)}"
@@ -331,7 +377,16 @@ class DecisionResult:
         idx = probs_arr.argmax(axis=-1)
         values = np.asarray([opts[i] for i in idx], dtype=object)
         confidence = probs_arr.max(axis=-1)
-        logits_arr = None if logits is None else np.asarray(logits, dtype=np.float32)
+        logits_arr: np.ndarray | None = None
+        if logits is not None:
+            logits_arr = _to_float32_numpy(logits)
+            if logits_arr.ndim == 1:
+                logits_arr = logits_arr[None, :]
+            if logits_arr.shape != probs_arr.shape:
+                raise ValueError(
+                    f"Expected logits shape {tuple(probs_arr.shape)}, "
+                    f"got {tuple(logits_arr.shape)}"
+                )
         return cls(
             values=values,
             probs=probs_arr,
@@ -350,7 +405,7 @@ class DecisionResult:
         extras: dict[str, Any] | None = None,
     ) -> DecisionResult:
         """Construct a ``DecisionResult`` for ``YesNo`` from ``[B]`` or ``[B, 2]`` probs."""
-        arr = np.asarray(probs, dtype=np.float32)
+        arr = _to_float32_numpy(probs)
         if arr.ndim == 0:
             arr = arr.reshape(1)
         if arr.ndim == 1:
@@ -364,7 +419,16 @@ class DecisionResult:
             )
         values = probs_arr[:, 0] >= 0.5
         confidence = probs_arr.max(axis=-1)
-        logits_arr = None if logits is None else np.asarray(logits, dtype=np.float32)
+        logits_arr: np.ndarray | None = None
+        if logits is not None:
+            logits_arr = _to_float32_numpy(logits)
+            if logits_arr.ndim == 0:
+                logits_arr = logits_arr.reshape(1)
+            if logits_arr.shape not in {probs_arr.shape, (probs_arr.shape[0],)}:
+                raise ValueError(
+                    f"Expected YesNo logits shape {(probs_arr.shape[0],)} or "
+                    f"{tuple(probs_arr.shape)}, got {tuple(logits_arr.shape)}"
+                )
         return cls(
             values=values,
             probs=probs_arr,
@@ -385,10 +449,12 @@ class DecisionResult:
         extras: dict[str, Any] | None = None,
     ) -> DecisionResult:
         """Construct a ``DecisionResult`` for discrete ``Score`` (expected value)."""
-        probs_arr = np.asarray(probs, dtype=np.float32)
+        scale_arr = np.asarray(scale_values, dtype=np.float32)
+        if scale_arr.ndim != 1 or scale_arr.size == 0:
+            raise ValueError("scale_values must be a non-empty 1-D sequence.")
+        probs_arr = _to_float32_numpy(probs)
         if probs_arr.ndim == 1:
             probs_arr = probs_arr[None, :]
-        scale_arr = np.asarray(scale_values, dtype=np.float32)
         if probs_arr.ndim != 2 or probs_arr.shape[1] != len(scale_arr):
             raise ValueError(
                 f"Expected score probs shape [B, {len(scale_arr)}], "
@@ -403,7 +469,16 @@ class DecisionResult:
         )
         values = (probs_arr @ scale_arr).astype(np.float32)
         confidence = probs_arr.max(axis=-1)
-        logits_arr = None if logits is None else np.asarray(logits, dtype=np.float32)
+        logits_arr: np.ndarray | None = None
+        if logits is not None:
+            logits_arr = _to_float32_numpy(logits)
+            if logits_arr.ndim == 1:
+                logits_arr = logits_arr[None, :]
+            if logits_arr.shape != probs_arr.shape:
+                raise ValueError(
+                    f"Expected logits shape {tuple(probs_arr.shape)}, "
+                    f"got {tuple(logits_arr.shape)}"
+                )
         return cls(
             values=values,
             probs=probs_arr,
@@ -425,6 +500,14 @@ class DecisionResult:
                     f"Cannot concatenate DecisionResult with mismatched options: "
                     f"{first.options} vs {r.options}"
                 )
+            for field_name in ("probs", "confidence", "logits"):
+                if (getattr(r, field_name) is None) != (
+                    getattr(first, field_name) is None
+                ):
+                    raise ValueError(
+                        f"Cannot concatenate DecisionResult with inconsistent "
+                        f"'{field_name}' presence."
+                    )
 
         values = np.concatenate([r.values for r in results], axis=0)
         probs = (
@@ -1098,6 +1181,7 @@ class DecisionModel(ModelBase):
         input prefill pass.
     """
 
+    model: Any = None
     input_type: ClassVar[DecisionInputType] = "image"
     supported_primitives: ClassVar[frozenset[QuestionPrimitive]] = frozenset(
         {
@@ -1222,7 +1306,30 @@ class DecisionModel(ModelBase):
                 probs, options, logits=logits, extras=extras
             )
         if isinstance(question, YesNo):
-            return DecisionResult.from_yes_no_probs(probs, logits=logits, extras=extras)
+            opts = tuple(options)
+            if len(opts) != 2 or set(opts) != {"yes", "no"}:
+                raise ValueError(
+                    f"YesNo unpack expects options containing 'yes' and 'no', got {opts!r}"
+                )
+            probs_arr = _to_float32_numpy(probs)
+            if probs_arr.ndim == 1:
+                probs_arr = probs_arr[None, :]
+            if probs_arr.ndim != 2 or probs_arr.shape[1] != 2:
+                raise ValueError(
+                    f"Expected YesNo choice probs shape [B, 2], got {tuple(probs_arr.shape)}"
+                )
+            order = [opts.index("yes"), opts.index("no")]
+            probs_arr = probs_arr[:, order]
+            logits_arr = None
+            if logits is not None:
+                logits_arr = _to_float32_numpy(logits)
+                if logits_arr.ndim == 1:
+                    logits_arr = logits_arr[None, :]
+                if logits_arr.ndim == 2 and logits_arr.shape[1] == 2:
+                    logits_arr = logits_arr[:, order]
+            return DecisionResult.from_yes_no_probs(
+                probs_arr, logits=logits_arr, extras=extras
+            )
         if isinstance(question, Score):
             return DecisionResult.from_score_probs(
                 probs,

@@ -472,7 +472,14 @@ def test_decide(model_name: str, load_model, device: str) -> None:
     VALIDATOR[ModelTask.decision](out)
 
 
-@pytest.mark.parametrize("model_name, image_size", models_with_method_x_size("decide"))
+@pytest.mark.parametrize(
+    "model_name, image_size",
+    [
+        p
+        for p in models_with_method_x_size("decide")
+        if getattr(MODEL_REGISTRY[p.values[0]], "input_type", "image") == "image"
+    ],
+)
 def test_decide_sizes(
     model_name: str, image_size: int, load_model, device: str
 ) -> None:

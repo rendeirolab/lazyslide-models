@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import sys
+import warnings
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -51,14 +52,19 @@ def _load_pathjev_infer_module(local_dir: Path):
         raise ImportError(f"Failed to build import spec for {module_path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(module_name, None)
+        raise
     return module
 
 
 def _array_to_uint8_hwc(arr: np.ndarray) -> np.ndarray:
     """Convert an HWC numpy array (float [0, 1] or uint8 [0, 255]) to uint8."""
     if np.issubdtype(arr.dtype, np.floating):
-        if arr.size > 0 and float(arr.max()) <= 1.0 and float(arr.min()) >= 0.0:
+        # Allow small overshoot from bicubic interpolation on [0, 1] float images.
+        if arr.size > 0 and float(arr.min()) >= -0.1 and float(arr.max()) <= 1.1:
             arr = np.rint(np.clip(arr, 0.0, 1.0) * 255.0)
         else:
             arr = np.clip(arr, 0.0, 255.0)
@@ -78,10 +84,15 @@ def _to_pil_images(images: Any) -> list[Any]:
             raise ValueError("images sequence must not be empty.")
         if all(isinstance(im, Image.Image) for im in images):
             return [im.convert("RGB") for im in images]
-        return [_to_pil_images(im)[0] for im in images]
+        out: list[Any] = []
+        for im in images:
+            out.extend(_to_pil_images(im))
+        return out
 
     if isinstance(images, torch.Tensor):
         t = images.detach().cpu()
+        if t.is_floating_point():
+            t = t.float()
         if t.ndim == 3:
             if t.shape[0] == 3:
                 t = t.unsqueeze(0).permute(0, 2, 3, 1)  # (1, H, W, 3)
@@ -92,6 +103,8 @@ def _to_pil_images(images: Any) -> list[Any]:
                     f"Expected 3-channel image tensor, got shape {tuple(t.shape)}"
                 )
         elif t.ndim == 4:
+            if t.shape[0] == 0:
+                raise ValueError("images batch must not be empty.")
             if t.shape[1] == 3:
                 t = t.permute(0, 2, 3, 1)  # (B, H, W, 3)
             elif t.shape[-1] == 3:
@@ -119,6 +132,8 @@ def _to_pil_images(images: Any) -> list[Any]:
                     f"Expected 3-channel numpy image, got shape {tuple(arr.shape)}"
                 )
         elif arr.ndim == 4:
+            if arr.shape[0] == 0:
+                raise ValueError("images batch must not be empty.")
             if arr.shape[-1] == 3:
                 pass
             elif arr.shape[1] == 3:
@@ -170,7 +185,11 @@ class PathJevP(DecisionModel):
     Requires accepting the MedGemma HAI-DEF terms on Hugging Face and
     authenticating before first use. Optional dependencies ``peft``,
     ``accelerate``, and ``pillow`` (plus ``bitsandbytes`` for 4-bit CUDA
-    inference) must be installed::
+    inference) must be installed.
+
+    Examples
+    --------
+    .. code-block:: python
 
         from lazyslide_models import Choice, YesNo
         from lazyslide_models.decision import PathJevP
@@ -224,7 +243,7 @@ class PathJevP(DecisionModel):
         self,
         model_path: str | Path | None = None,
         base_model: str = DEFAULT_BASE_MODEL,
-        device: str | None = None,
+        device: str | torch.device | None = None,
         four_bit: bool | None = None,
         token: str | None = None,
     ):
@@ -233,13 +252,14 @@ class PathJevP(DecisionModel):
             for pkg in ("peft", "accelerate", "PIL")
             if importlib.util.find_spec(pkg) is None
         ]
-        resolved_device = (
-            device
+        resolved_device_obj = (
+            torch.device(device)
             if device is not None
-            else ("cuda:0" if torch.cuda.is_available() else "cpu")
+            else torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
         )
+        resolved_device = str(resolved_device_obj)
         resolved_four_bit = (
-            four_bit if four_bit is not None else resolved_device.startswith("cuda")
+            four_bit if four_bit is not None else (resolved_device_obj.type == "cuda")
         )
         if resolved_four_bit and importlib.util.find_spec("bitsandbytes") is None:
             missing.append("bitsandbytes")
@@ -287,14 +307,24 @@ class PathJevP(DecisionModel):
         target = torch.device(device)
         if self._four_bit:
             # 4-bit bitsandbytes models cannot be moved with `.to(device)`.
-            # Treat same-accelerator calls and CPU eviction as safe no-ops.
             current = torch.device(self._device)
-            if target.type == "cpu" or target.type == current.type:
+            if target == current or (
+                target.type == current.type and target.index is None
+            ):
+                return self
+            if target.type == "cpu":
+                warnings.warn(
+                    f"4-bit quantized PathJevP cannot be moved from '{self._device}' "
+                    "to 'cpu'; leaving weights on the current device. Instantiate "
+                    "PathJevP(device='cpu', four_bit=False) for CPU execution.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return self
             raise RuntimeError(
                 f"Cannot move 4-bit quantized PathJevP from '{self._device}' to "
                 f"'{device}'. Instantiate PathJevP(device='{device}', four_bit=False) "
-                "for non-CUDA devices."
+                "for non-CUDA devices or a different GPU."
             )
 
         if isinstance(self.model, torch.nn.Module):
@@ -350,6 +380,11 @@ class PathJevP(DecisionModel):
         dict[str, DecisionResult]
             Mapping from question name to batched :class:`DecisionResult`.
         """
+        if kwargs:
+            unexpected = ", ".join(sorted(kwargs))
+            raise TypeError(
+                f"PathJevP.decide() got unexpected keyword argument(s): {unexpected}"
+            )
         named_questions = self.validate_questions(questions)
         pil_images = _to_pil_images(images)
 
@@ -375,8 +410,9 @@ class PathJevP(DecisionModel):
         # leaving MPS tensors un-autocasted (mixed bf16 backbone + fp32 head/LoRA),
         # which aborts in MPSNDArrayMatrixMultiplication. Enable MPS autocast here.
         device_type = torch.device(self._device).type
+        autocast_dtype = getattr(self._pathjev, "dtype", None) or torch.bfloat16
         autocast_ctx = (
-            torch.autocast("mps", dtype=getattr(self._pathjev, "dtype", torch.bfloat16))
+            torch.autocast("mps", dtype=autocast_dtype)
             if device_type == "mps"
             else contextlib.nullcontext()
         )

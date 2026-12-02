@@ -6,6 +6,7 @@ __version__ = version
 
 
 from . import (
+    decision,
     feature_prediction,
     image_generation,
     multimodal,
@@ -17,6 +18,11 @@ from . import (
 from ._model_registry import MODEL_REGISTRY, register
 from ._utils import hf_access
 from .base import (
+    Choice,
+    DecisionInputType,
+    DecisionModel,
+    DecisionModelProtocol,
+    DecisionResult,
     DensePredictionModel,
     DensePredictionModelProtocol,
     DenseTokens,
@@ -34,6 +40,9 @@ from .base import (
     ModelBase,
     ModelBaseProtocol,
     ModelTask,
+    Question,
+    QuestionPrimitive,
+    Score,
     SegmentationModel,
     SegmentationModelProtocol,
     SegmentationOutput,
@@ -46,10 +55,16 @@ from .base import (
     VirtualStainModel,
     VirtualStainModelProtocol,
     ViTModelProtocol,
+    YesNo,
 )
 
 __all__ = [
     "MODEL_REGISTRY",
+    "Choice",
+    "DecisionInputType",
+    "DecisionModel",
+    "DecisionModelProtocol",
+    "DecisionResult",
     "DensePredictionModel",
     "DensePredictionModelProtocol",
     "DenseTokens",
@@ -67,6 +82,9 @@ __all__ = [
     "ModelBase",
     "ModelBaseProtocol",
     "ModelTask",
+    "Question",
+    "QuestionPrimitive",
+    "Score",
     "SegmentationModel",
     "SegmentationModelProtocol",
     "SegmentationOutput",
@@ -79,6 +97,8 @@ __all__ = [
     "ViTModelProtocol",
     "VirtualStainModel",
     "VirtualStainModelProtocol",
+    "YesNo",
+    "decision",
     "feature_prediction",
     "hf_access",
     "image_generation",

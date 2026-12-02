@@ -454,3 +454,32 @@ def test_image_generation(model_name: str, load_model, device: str) -> None:
     with torch.inference_mode():
         out = model.generate(num_inference_steps=steps)
     VALIDATOR[ModelTask.image_generation](out)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# decide — decision models
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@pytest.mark.parametrize("model_name", models_with_method("decide"))
+def test_decide(model_name: str, load_model, device: str) -> None:
+    """decide() must return dict[str, DecisionResult] matching the contract."""
+    model = load_model(model_name)
+    inp = INPUT_FACTORY[ModelTask.decision](model)
+    img = _prepare_image(model, inp.image, device)
+    out = model.decide(img, inp.questions)
+    assert set(out) == set(inp.questions)
+    VALIDATOR[ModelTask.decision](out)
+
+
+@pytest.mark.parametrize("model_name, image_size", models_with_method_x_size("decide"))
+def test_decide_sizes(
+    model_name: str, image_size: int, load_model, device: str
+) -> None:
+    """decide() must handle non-native spatial sizes via its transform."""
+    model = load_model(model_name)
+    inp = INPUT_FACTORY[ModelTask.decision](model, size=image_size)
+    img = _prepare_image(model, inp.image, device)
+    out = model.decide(img, inp.questions)
+    assert set(out) == set(inp.questions)
+    VALIDATOR[ModelTask.decision](out)

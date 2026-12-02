@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from lazyslide_models._model_registry import register
-from lazyslide_models._utils import hf_access
+from lazyslide_models._utils import find_stack_level, hf_access
 from lazyslide_models.base import (
     DecisionModel,
     DecisionResult,
@@ -318,7 +318,7 @@ class PathJevP(DecisionModel):
                     "to 'cpu'; leaving weights on the current device. Instantiate "
                     "PathJevP(device='cpu', four_bit=False) for CPU execution.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=find_stack_level(),
                 )
                 return self
             raise RuntimeError(

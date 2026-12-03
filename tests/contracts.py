@@ -18,10 +18,13 @@ import numpy as np
 import torch
 
 from lazyslide_models.base import (
+    Choice,
     DecisionResult,
     DensePredictionModel,
     ModelTask,
+    Score,
     SegmentationOutput,
+    YesNo,
 )
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -202,10 +205,11 @@ def check_image_generation(output) -> None:
     assert output is not None, "ImageGenerationModel.generate() returned None"
 
 
-def check_decision(output) -> None:
+def check_decision(output, questions=None) -> None:
     """decide() → dict[str, DecisionResult] with valid shapes and probabilities."""
     d = _dict(output, "decide()")
     assert len(d) > 0, "decide() returned an empty dict"
+    q_map = questions if isinstance(questions, dict) else {}
     for name, res in d.items():
         assert isinstance(res, DecisionResult), (
             f"decide()['{name}']: expected DecisionResult, got {type(res).__name__}"
@@ -234,6 +238,11 @@ def check_decision(output) -> None:
             assert (res.probs >= -1e-6).all() and (res.probs <= 1.0 + 1e-6).all(), (
                 f"decide()['{name}'].probs outside [0, 1]"
             )
+            if batch_size > 0:
+                row_sums = res.probs.sum(axis=-1)
+                assert np.allclose(row_sums, 1.0, atol=1e-3), (
+                    f"decide()['{name}'].probs rows do not sum to 1.0: {row_sums}"
+                )
             if res.options is not None:
                 assert len(res.options) == res.probs.shape[1], (
                     f"decide()['{name}'].options length ({len(res.options)}) != "
@@ -247,6 +256,48 @@ def check_decision(output) -> None:
                 f"decide()['{name}'].confidence shape {tuple(res.confidence.shape)} != "
                 f"({batch_size},)"
             )
+            if res.probs is not None and batch_size > 0:
+                assert np.allclose(res.confidence, res.probs.max(axis=-1), atol=1e-4), (
+                    f"decide()['{name}'].confidence does not match max(probs)"
+                )
+
+        q = q_map.get(name)
+        if res.probs is not None and batch_size > 0:
+            if isinstance(q, YesNo) or (
+                q is None
+                and res.options == ("yes", "no")
+                and res.values.dtype == np.bool_
+            ):
+                expected = res.probs[:, 0] >= 0.5
+                assert np.array_equal(res.values, expected), (
+                    f"decide()['{name}'].values does not match P(yes) >= 0.5"
+                )
+            elif isinstance(q, Score):
+                scale = np.asarray(q.scale_values, dtype=np.float32)
+                assert np.isfinite(res.values).all(), (
+                    f"decide()['{name}'].values contains non-finite scores"
+                )
+                lo, hi = float(scale.min()), float(scale.max())
+                assert (res.values >= lo - 1e-4).all() and (
+                    res.values <= hi + 1e-4
+                ).all(), (
+                    f"decide()['{name}'].values outside scale [{lo}, {hi}]: "
+                    f"{res.values}"
+                )
+                assert np.allclose(res.values, res.probs @ scale, atol=1e-3), (
+                    f"decide()['{name}'].values does not match expected score"
+                )
+            elif (isinstance(q, Choice) or q is None) and res.options is not None:
+                if res.values.dtype == object or res.values.dtype.kind in ("U", "S"):
+                    for i in range(batch_size):
+                        val = res.values[i]
+                        assert val in res.options, (
+                            f"decide()['{name}'].values[{i}]={val!r} not in options"
+                        )
+                        val_prob = res.probs[i, res.options.index(val)]
+                        assert np.isclose(val_prob, res.probs[i].max(), atol=1e-6), (
+                            f"decide()['{name}'].values[{i}]={val!r} is not argmax"
+                        )
 
 
 # ── Dispatch table ────────────────────────────────────────────────────────────

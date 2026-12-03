@@ -54,7 +54,7 @@ env:
   # after the match so a helper-only diff stays selective.
   FAILSAFE_DIFF: '^(tests/|pyproject.toml|uv.lock|src/lazyslide_models/(base|_model_registry|_repr|_utils|_version|__init__)\.py|\.github/workflows/test_models\.yml|scripts/ci_hf_job\.sh|scripts/ci_model_shards\.py)'
   GPU_SLIDE_MODELS: gigapath-slide-encoder,gigapath-flash-slide-encoder
-  GPU_SEG_GEN_MODELS: cellpose,cytosyn
+  GPU_SEG_GEN_MODELS: cellpose,cytosyn,pathjev-p
 
 jobs:
   # Emergency fallback only. Sunday and PRs use HF Jobs.

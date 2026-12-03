@@ -469,7 +469,7 @@ def test_decide(model_name: str, load_model, device: str) -> None:
     img = _prepare_image(model, inp.image, device)
     out = model.decide(img, inp.questions)
     assert set(out) == set(inp.questions)
-    VALIDATOR[ModelTask.decision](out)
+    VALIDATOR[ModelTask.decision](out, questions=inp.questions)
 
 
 @pytest.mark.parametrize(
@@ -489,4 +489,4 @@ def test_decide_sizes(
     img = _prepare_image(model, inp.image, device)
     out = model.decide(img, inp.questions)
     assert set(out) == set(inp.questions)
-    VALIDATOR[ModelTask.decision](out)
+    VALIDATOR[ModelTask.decision](out, questions=inp.questions)

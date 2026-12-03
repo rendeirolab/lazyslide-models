@@ -24,6 +24,8 @@ from lazyslide_models import (
     list_models,
 )
 from lazyslide_models.decision.pathjev import (
+    DEFAULT_BASE_REVISION,
+    DEFAULT_REVISION,
     PathJevP,
     _load_pathjev_infer_module,
     _to_pil_images,
@@ -401,3 +403,108 @@ def test_pathjev_to_non_four_bit_updates_device():
     wrapper.to("cpu")
     assert wrapper._device == "cpu"
     assert wrapper._pathjev.device == "cpu"
+
+
+def test_decision_result_rejects_invalid_probabilities():
+    with pytest.raises(ValueError, match="finite"):
+        DecisionResult.from_choice_probs([[float("nan"), 0.5]], ["a", "b"])
+    with pytest.raises(ValueError, match="sum to 1"):
+        DecisionResult.from_choice_probs([[0.6, 0.6]], ["a", "b"])
+    with pytest.raises(ValueError, match="within \\[0, 1\\]"):
+        DecisionResult.from_choice_probs([[-0.2, 1.2]], ["a", "b"])
+    with pytest.raises(ValueError, match="sum to 1"):
+        DecisionResult.from_score_probs([[0.9, 0.9, 0.9]], scale_values=[0, 1, 2])
+    with pytest.raises(ValueError, match="within \\[0, 1\\]"):
+        DecisionResult.from_yes_no_probs([1.5])
+    with pytest.raises(ValueError, match="finite"):
+        DecisionResult.from_yes_no_probs([float("nan")])
+
+
+def test_unpack_choice_probs_score_reorders_options():
+    q = Score("TIL?", {0: "absent", 1: "mild", 2: "dense"})
+    # Canonical order ("0", "1", "2") with probs [0.7, 0.3, 0.0] -> expected value 0.3
+    r_canon = DecisionModel.unpack_choice_probs(
+        q,
+        [[0.7, 0.3, 0.0]],
+        ("0", "1", "2"),
+        logits=[[2.0, 1.0, -3.0]],
+    )
+    # Reversed order ("2", "1", "0") with same distribution [0.0, 0.3, 0.7] -> still 0.3
+    r_rev = DecisionModel.unpack_choice_probs(
+        q,
+        [[0.0, 0.3, 0.7]],
+        ("2", "1", "0"),
+        logits=[[-3.0, 1.0, 2.0]],
+    )
+    assert r_rev.options == ("0", "1", "2")
+    assert np.allclose(r_rev.values, [0.3])
+    assert np.allclose(r_rev.values, r_canon.values)
+    assert np.allclose(r_rev.probs, r_canon.probs)
+    assert r_rev.logits is not None and r_canon.logits is not None
+    assert np.allclose(r_rev.logits, r_canon.logits)
+
+    # 1-D vector promotion works for Score too
+    r_1d = DecisionModel.unpack_choice_probs(q, [0.0, 0.3, 0.7], ("2", "1", "0"))
+    assert r_1d.probs.shape == (1, 3)
+    assert np.allclose(r_1d.values, [0.3])
+
+    with pytest.raises(ValueError, match="Score unpack"):
+        DecisionModel.unpack_choice_probs(q, [[0.5, 0.5, 0.0]], ("a", "b", "c"))
+
+
+def test_check_decision_catches_inconsistent_results():
+    # Row sum != 1
+    bad_sum = DecisionResult(
+        values=np.asarray(["a"], dtype=object),
+        probs=np.asarray([[0.8, 0.8]], dtype=np.float32),
+        confidence=np.asarray([0.8], dtype=np.float32),
+        options=("a", "b"),
+    )
+    with pytest.raises(AssertionError, match="sum to 1"):
+        check_decision({"q": bad_sum})
+
+    # Choice value != argmax
+    bad_argmax = DecisionResult(
+        values=np.asarray(["a"], dtype=object),
+        probs=np.asarray([[0.2, 0.8]], dtype=np.float32),
+        confidence=np.asarray([0.8], dtype=np.float32),
+        options=("a", "b"),
+    )
+    with pytest.raises(AssertionError, match="not argmax"):
+        check_decision({"q": bad_argmax}, questions={"q": Choice("Q?", ["a", "b"])})
+
+    # Score value outside declared scale
+    bad_score = DecisionResult(
+        values=np.asarray([5.0], dtype=np.float32),
+        probs=np.asarray([[0.5, 0.5]], dtype=np.float32),
+        confidence=np.asarray([0.5], dtype=np.float32),
+        options=("0", "1"),
+    )
+    with pytest.raises(AssertionError, match="outside scale"):
+        check_decision({"q": bad_score}, questions={"q": Score("S?", [0, 1])})
+
+
+def test_to_pil_images_rejects_ambiguous_dtypes_and_scales():
+    # uint16 must raise TypeError rather than silently wrapping
+    with pytest.raises(TypeError, match="uint8"):
+        _to_pil_images(np.zeros((16, 16, 3), dtype=np.uint16))
+
+    # [0, 255] float images must raise ValueError rather than mis-scaling
+    with pytest.raises(ValueError, match="scaled to \\[0, 1\\]"):
+        _to_pil_images(np.full((16, 16, 3), 128.0, dtype=np.float32))
+
+    # ImageNet-normalized float tensors must raise ValueError
+    with pytest.raises(ValueError, match="scaled to \\[0, 1\\]"):
+        _to_pil_images(torch.full((3, 16, 16), -2.0, dtype=torch.float32))
+
+    # Non-finite float images must raise ValueError
+    bad = np.zeros((16, 16, 3), dtype=np.float32)
+    bad[0, 0, 0] = float("nan")
+    with pytest.raises(ValueError, match="non-finite"):
+        _to_pil_images(bad)
+
+
+def test_pathjev_revisions_are_pinned_commit_shas():
+    for sha in (DEFAULT_REVISION, DEFAULT_BASE_REVISION):
+        assert len(sha) == 40
+        int(sha, 16)

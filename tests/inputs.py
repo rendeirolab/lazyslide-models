@@ -16,7 +16,14 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from lazyslide_models.base import ModelTask
+from lazyslide_models.base import (
+    Choice,
+    ModelTask,
+    Question,
+    QuestionPrimitive,
+    Score,
+    YesNo,
+)
 
 _RNG = np.random.default_rng(42)
 
@@ -57,6 +64,11 @@ class StyleTransferInputs(NamedTuple):
 
 class ImageGenerationInputs(NamedTuple):
     pass  # generate() takes no arguments
+
+
+class DecisionInputs(NamedTuple):
+    image: np.ndarray  # (H, W, 3) uint8
+    questions: dict[str, Question]
 
 
 # ── Shared helper ─────────────────────────────────────────────────────────────
@@ -177,6 +189,28 @@ def make_image_generation(model=None) -> ImageGenerationInputs:
     return ImageGenerationInputs()
 
 
+def make_decision(model=None, size: int | None = None) -> DecisionInputs:
+    supported = getattr(model, "supported_primitives", frozenset(QuestionPrimitive))
+    questions: dict[str, Question] = {}
+    if QuestionPrimitive.choice in supported:
+        questions["tissue"] = Choice(
+            "What tissue type is shown in this histopathology patch?",
+            ["tumor", "normal", "stroma"],
+            allow_other=True,
+        )
+    if QuestionPrimitive.yes_no in supported:
+        questions["necrosis"] = YesNo("Is necrosis present in this tile?")
+    if QuestionPrimitive.score in supported:
+        questions["til"] = Score(
+            "What is the level of lymphocyte infiltration?",
+            {0: "absent", 1: "mild", 2: "dense"},
+        )
+    return DecisionInputs(
+        image=_random_image(model, size=size),
+        questions=questions,
+    )
+
+
 # ── Dispatch table ────────────────────────────────────────────────────────────
 
 INPUT_FACTORY: dict = {
@@ -189,4 +223,5 @@ INPUT_FACTORY: dict = {
     ModelTask.feature_prediction: make_feature_prediction,
     ModelTask.style_transfer: make_style_transfer,
     ModelTask.image_generation: make_image_generation,
+    ModelTask.decision: make_decision,
 }

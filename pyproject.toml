@@ -60,7 +60,8 @@ model = [
     "gigapath",
     "protobuf",
     "moozy",
-    "deepspotm"
+    "deepspotm",
+    "peft"
 ]
 
 [tool.uv]

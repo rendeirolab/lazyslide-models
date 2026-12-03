@@ -37,6 +37,7 @@ SECTION_MODULE = {
     "cv_feature": "tile_prediction.cv_features",
     "style_transfer": "style_transfer",
     "image_generation": "image_generation",
+    "decision": "decision",
     # Slide encoders have no module of their own; conf.py documents them under
     # whichever package they happen to live in.
     "slide_encoder": None,
@@ -219,6 +220,7 @@ CATEGORY = {
     "feature_prediction": "H&E → Spatial omics / IHC",
     "style_transfer": "H&E → Spatial omics / IHC",
     "image_generation": "Image generation",
+    "decision": "Decision",
 }
 
 #: ``ModelTask`` records which runner drives a model, not what it predicts.
@@ -238,6 +240,7 @@ CATEGORY_ORDER = [
     "Tile prediction",
     "H&E → Spatial omics / IHC",
     "Image generation",
+    "Decision",
     "Chat",
 ]
 

@@ -18,6 +18,7 @@ import numpy as np
 import torch
 
 from lazyslide_models.base import (
+    DecisionResult,
     DensePredictionModel,
     ModelTask,
     SegmentationOutput,
@@ -201,6 +202,53 @@ def check_image_generation(output) -> None:
     assert output is not None, "ImageGenerationModel.generate() returned None"
 
 
+def check_decision(output) -> None:
+    """decide() → dict[str, DecisionResult] with valid shapes and probabilities."""
+    d = _dict(output, "decide()")
+    assert len(d) > 0, "decide() returned an empty dict"
+    for name, res in d.items():
+        assert isinstance(res, DecisionResult), (
+            f"decide()['{name}']: expected DecisionResult, got {type(res).__name__}"
+        )
+        assert isinstance(res.values, np.ndarray) and res.values.ndim >= 1, (
+            f"decide()['{name}'].values: expected >=1-D ndarray, "
+            f"got {type(res.values).__name__}"
+        )
+        batch_size = res.values.shape[0]
+        if res.probs is not None:
+            assert isinstance(res.probs, np.ndarray), (
+                f"decide()['{name}'].probs: expected ndarray, "
+                f"got {type(res.probs).__name__}"
+            )
+            assert res.probs.ndim == 2, (
+                f"decide()['{name}'].probs: expected 2-D [B, K], "
+                f"got shape {tuple(res.probs.shape)}"
+            )
+            assert res.probs.shape[0] == batch_size, (
+                f"decide()['{name}'].probs batch mismatch: "
+                f"{res.probs.shape[0]} vs {batch_size}"
+            )
+            assert np.isfinite(res.probs).all(), (
+                f"decide()['{name}'].probs contains non-finite values"
+            )
+            assert (res.probs >= -1e-6).all() and (res.probs <= 1.0 + 1e-6).all(), (
+                f"decide()['{name}'].probs outside [0, 1]"
+            )
+            if res.options is not None:
+                assert len(res.options) == res.probs.shape[1], (
+                    f"decide()['{name}'].options length ({len(res.options)}) != "
+                    f"probs.shape[1] ({res.probs.shape[1]})"
+                )
+        if res.confidence is not None:
+            assert isinstance(res.confidence, np.ndarray), (
+                f"decide()['{name}'].confidence: expected ndarray"
+            )
+            assert res.confidence.shape == (batch_size,), (
+                f"decide()['{name}'].confidence shape {tuple(res.confidence.shape)} != "
+                f"({batch_size},)"
+            )
+
+
 # ── Dispatch table ────────────────────────────────────────────────────────────
 
 #: ``tile_prediction``/``style_transfer``/``cv_feature`` are absent: their
@@ -213,4 +261,5 @@ VALIDATOR: dict = {
     ModelTask.slide_encoder: check_slide_encoder,
     ModelTask.feature_prediction: check_tile_prediction,
     ModelTask.image_generation: check_image_generation,
+    ModelTask.decision: check_decision,
 }

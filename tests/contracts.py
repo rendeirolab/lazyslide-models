@@ -287,17 +287,20 @@ def check_decision(output, questions=None) -> None:
                 assert np.allclose(res.values, res.probs @ scale, atol=1e-3), (
                     f"decide()['{name}'].values does not match expected score"
                 )
-            elif (isinstance(q, Choice) or q is None) and res.options is not None:
-                if res.values.dtype == object or res.values.dtype.kind in ("U", "S"):
-                    for i in range(batch_size):
-                        val = res.values[i]
-                        assert val in res.options, (
-                            f"decide()['{name}'].values[{i}]={val!r} not in options"
-                        )
-                        val_prob = res.probs[i, res.options.index(val)]
-                        assert np.isclose(val_prob, res.probs[i].max(), atol=1e-6), (
-                            f"decide()['{name}'].values[{i}]={val!r} is not argmax"
-                        )
+            elif (
+                (isinstance(q, Choice) or q is None)
+                and res.options is not None
+                and (res.values.dtype == object or res.values.dtype.kind in ("U", "S"))
+            ):
+                for i in range(batch_size):
+                    val = res.values[i]
+                    assert val in res.options, (
+                        f"decide()['{name}'].values[{i}]={val!r} not in options"
+                    )
+                    val_prob = res.probs[i, res.options.index(val)]
+                    assert np.isclose(val_prob, res.probs[i].max(), atol=1e-6), (
+                        f"decide()['{name}'].values[{i}]={val!r} is not argmax"
+                    )
 
 
 # ── Dispatch table ────────────────────────────────────────────────────────────

@@ -23,7 +23,9 @@ from lazyslide_models.base import (
 )
 
 REPO_ID = "Cristiandieti/PathJev-P"
+DEFAULT_REVISION = "bf5e8d2ad46208a067cdc7574e62cec83084f323"
 DEFAULT_BASE_MODEL = "google/medgemma-1.5-4b-it"
+DEFAULT_BASE_REVISION = "91850547d9f0b2fdd21aa7c5f4f3d1a8a52c243b"
 
 
 def _load_pathjev_infer_module(local_dir: Path):
@@ -61,15 +63,26 @@ def _load_pathjev_infer_module(local_dir: Path):
 
 
 def _array_to_uint8_hwc(arr: np.ndarray) -> np.ndarray:
-    """Convert an HWC numpy array (float [0, 1] or uint8 [0, 255]) to uint8."""
+    """Convert an HWC numpy array (``uint8`` or float in ``[0, 1]``) to ``uint8``."""
+    if arr.dtype == np.uint8:
+        return arr
     if np.issubdtype(arr.dtype, np.floating):
-        # Allow small overshoot from bicubic interpolation on [0, 1] float images.
-        if arr.size > 0 and float(arr.min()) >= -0.1 and float(arr.max()) <= 1.1:
-            arr = np.rint(np.clip(arr, 0.0, 1.0) * 255.0)
-        else:
-            arr = np.clip(arr, 0.0, 255.0)
-        return arr.astype(np.uint8)
-    return np.asarray(arr, dtype=np.uint8)
+        if arr.size == 0:
+            return arr.astype(np.uint8)
+        if not np.isfinite(arr).all():
+            raise ValueError("Floating-point image contains non-finite values.")
+        lo, hi = float(arr.min()), float(arr.max())
+        # Allow minor overshoot from bicubic interpolation on [0, 1] float images,
+        # but reject [0, 255] floats or ImageNet-normalized tensors.
+        if lo < -0.05 or hi > 1.05:
+            raise ValueError(
+                "Floating-point images must be scaled to [0, 1] "
+                f"(got min={lo:.4g}, max={hi:.4g}); pass uint8 or [0, 1] float images."
+            )
+        return np.rint(np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8)
+    raise TypeError(
+        f"Expected uint8 or floating-point [0, 1] image, got dtype '{arr.dtype}'."
+    )
 
 
 def _to_pil_images(images: Any) -> list[Any]:
@@ -187,6 +200,28 @@ class PathJevP(DecisionModel):
     ``accelerate``, and ``pillow`` (plus ``bitsandbytes`` for 4-bit CUDA
     inference) must be installed.
 
+    Parameters
+    ----------
+    model_path : str or Path, optional
+        Local directory containing the downloaded ``PathJev-P`` adapter and
+        ``medjev_head.safetensors``. When omitted, downloads from Hugging Face.
+    base_model : str, default: "google/medgemma-1.5-4b-it"
+        Hugging Face model ID or local path for the MedGemma backbone.
+    device : str, optional
+        Target device (e.g. ``"cuda:0"`` or ``"cpu"``). Defaults to ``"cuda:0"``
+        when CUDA is available, otherwise ``"cpu"``.
+    four_bit : bool, optional
+        Whether to load the backbone in 4-bit NF4 quantization via
+        ``bitsandbytes``. Defaults to ``True`` on CUDA and ``False`` on CPU.
+    token : str, optional
+        Hugging Face access token for gated model download.
+    revision : str, optional
+        Pinned Hugging Face commit SHA or revision for ``Cristiandieti/PathJev-P``.
+        Defaults to the verified commit SHA in :data:`DEFAULT_REVISION`.
+    base_revision : str, optional
+        Pinned Hugging Face commit SHA or revision for ``base_model``. Defaults
+        to :data:`DEFAULT_BASE_REVISION` when using :data:`DEFAULT_BASE_MODEL`.
+
     Examples
     --------
     .. code-block:: python
@@ -211,22 +246,6 @@ class PathJevP(DecisionModel):
                 "necrosis": YesNo("Is tumor necrosis present in this tile?"),
             },
         )
-
-    Parameters
-    ----------
-    model_path : str or Path, optional
-        Local directory containing the downloaded ``PathJev-P`` adapter and
-        ``medjev_head.safetensors``. When omitted, downloads from Hugging Face.
-    base_model : str, default: "google/medgemma-1.5-4b-it"
-        Hugging Face model ID or local path for the MedGemma backbone.
-    device : str, optional
-        Target device (e.g. ``"cuda:0"`` or ``"cpu"``). Defaults to ``"cuda:0"``
-        when CUDA is available, otherwise ``"cpu"``.
-    four_bit : bool, optional
-        Whether to load the backbone in 4-bit NF4 quantization via
-        ``bitsandbytes``. Defaults to ``True`` on CUDA and ``False`` on CPU.
-    token : str, optional
-        Hugging Face access token for gated model download.
     """
 
     input_type = "image"
@@ -246,6 +265,8 @@ class PathJevP(DecisionModel):
         device: str | torch.device | None = None,
         four_bit: bool | None = None,
         token: str | None = None,
+        revision: str | None = DEFAULT_REVISION,
+        base_revision: str | None = None,
     ):
         missing = [
             pkg
@@ -277,13 +298,28 @@ class PathJevP(DecisionModel):
             local_dir = Path(model_path)
         else:
             with hf_access(REPO_ID):
-                local_dir = Path(snapshot_download(REPO_ID, token=token))
+                local_dir = Path(
+                    snapshot_download(REPO_ID, revision=revision, token=token)
+                )
+
+        resolved_base_revision = (
+            base_revision
+            if base_revision is not None
+            else (DEFAULT_BASE_REVISION if base_model == DEFAULT_BASE_MODEL else None)
+        )
+        if not Path(base_model).exists() and resolved_base_revision is not None:
+            with hf_access(base_model):
+                resolved_base: str | Path = snapshot_download(
+                    base_model, revision=resolved_base_revision, token=token
+                )
+        else:
+            resolved_base = base_model
 
         infer_mod = _load_pathjev_infer_module(local_dir)
         with hf_access(base_model):
             self._pathjev = infer_mod.PathJev.load(
                 local_dir,
-                base=base_model,
+                base=str(resolved_base),
                 device=resolved_device,
                 four_bit=resolved_four_bit,
                 token=token,

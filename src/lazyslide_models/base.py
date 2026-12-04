@@ -322,6 +322,24 @@ def _to_float32_numpy(x: Any) -> np.ndarray:
     return np.asarray(x, dtype=np.float32)
 
 
+def _validate_probs_2d(probs_arr: np.ndarray, *, atol: float = 1e-3) -> None:
+    """Ensure ``[B, K]`` probability rows are finite, in ``[0, 1]``, and sum to 1."""
+    if not np.isfinite(probs_arr).all():
+        raise ValueError("Probabilities must be finite (no NaN or inf).")
+    if (probs_arr < -1e-5).any() or (probs_arr > 1.0 + 1e-5).any():
+        raise ValueError(
+            "Probabilities must lie within [0, 1] "
+            f"(got min={float(probs_arr.min()):.4g}, max={float(probs_arr.max()):.4g})."
+        )
+    if probs_arr.shape[0] > 0:
+        row_sums = probs_arr.sum(axis=-1)
+        if not np.allclose(row_sums, 1.0, atol=atol):
+            raise ValueError(
+                f"Probability rows must sum to 1.0 within atol={atol} "
+                f"(got min sum={float(row_sums.min()):.4g}, max sum={float(row_sums.max()):.4g})."
+            )
+
+
 @dataclass(frozen=True)
 class DecisionResult:
     """Batched decision output for one question across ``B`` inputs.
@@ -374,6 +392,7 @@ class DecisionResult:
             raise ValueError(
                 f"Expected probs shape [B, {len(opts)}], got {tuple(probs_arr.shape)}"
             )
+        _validate_probs_2d(probs_arr)
         idx = probs_arr.argmax(axis=-1)
         values = np.asarray([opts[i] for i in idx], dtype=object)
         confidence = probs_arr.max(axis=-1)
@@ -409,6 +428,13 @@ class DecisionResult:
         if arr.ndim == 0:
             arr = arr.reshape(1)
         if arr.ndim == 1:
+            if not np.isfinite(arr).all():
+                raise ValueError("Probabilities must be finite (no NaN or inf).")
+            if (arr < -1e-5).any() or (arr > 1.0 + 1e-5).any():
+                raise ValueError(
+                    "YesNo probabilities must lie within [0, 1] "
+                    f"(got min={float(arr.min()):.4g}, max={float(arr.max()):.4g})."
+                )
             p_yes = np.clip(arr, 0.0, 1.0)
             probs_arr = np.stack([p_yes, 1.0 - p_yes], axis=-1)
         elif arr.ndim == 2 and arr.shape[1] == 2:
@@ -417,6 +443,7 @@ class DecisionResult:
             raise ValueError(
                 f"Expected YesNo probs of shape [B] or [B, 2], got {tuple(arr.shape)}"
             )
+        _validate_probs_2d(probs_arr)
         values = probs_arr[:, 0] >= 0.5
         confidence = probs_arr.max(axis=-1)
         logits_arr: np.ndarray | None = None
@@ -460,6 +487,7 @@ class DecisionResult:
                 f"Expected score probs shape [B, {len(scale_arr)}], "
                 f"got {tuple(probs_arr.shape)}"
             )
+        _validate_probs_2d(probs_arr)
         opts = (
             tuple(options)
             if options is not None
@@ -1331,11 +1359,35 @@ class DecisionModel(ModelBase):
                 probs_arr, logits=logits_arr, extras=extras
             )
         if isinstance(question, Score):
+            opts = tuple(options)
+            expected_ids = question.option_ids
+            if len(opts) != len(expected_ids) or set(opts) != set(expected_ids):
+                raise ValueError(
+                    f"Score unpack expects options matching {expected_ids!r}, "
+                    f"got {opts!r}"
+                )
+            probs_arr = _to_float32_numpy(probs)
+            if probs_arr.ndim == 1:
+                probs_arr = probs_arr[None, :]
+            if probs_arr.ndim != 2 or probs_arr.shape[1] != len(expected_ids):
+                raise ValueError(
+                    f"Expected Score choice probs shape [B, {len(expected_ids)}], "
+                    f"got {tuple(probs_arr.shape)}"
+                )
+            order = [opts.index(oid) for oid in expected_ids]
+            probs_arr = probs_arr[:, order]
+            logits_arr = None
+            if logits is not None:
+                logits_arr = _to_float32_numpy(logits)
+                if logits_arr.ndim == 1:
+                    logits_arr = logits_arr[None, :]
+                if logits_arr.ndim == 2 and logits_arr.shape[1] == len(expected_ids):
+                    logits_arr = logits_arr[:, order]
             return DecisionResult.from_score_probs(
-                probs,
+                probs_arr,
                 question.scale_values,
-                options=options,
-                logits=logits,
+                options=expected_ids,
+                logits=logits_arr,
                 extras=extras,
             )
         raise NotImplementedError(

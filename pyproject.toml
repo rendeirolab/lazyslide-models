@@ -61,7 +61,8 @@ model = [
     "protobuf",
     "moozy",
     "deepspotm",
-    "peft"
+    "peft",
+    "bitsandbytes; sys_platform == 'linux'",
 ]
 
 [tool.uv]
